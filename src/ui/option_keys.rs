@@ -11,8 +11,13 @@
 //! (`samples/.../abc_reference.md`, `us_reference.md` and
 //! `canadian_reference.md`, all derived from AppleKeyboardLayouts). Keys are
 //! physical positions, so a local non-US layout still finds the right cell.
-//! Dead keys and cells that produce no character are `None`: those keys keep
-//! the base-key behaviour.
+//!
+//! A dead-key cell is not a character but a state index, so the host's
+//! reverse keysym dictionary never lands on it: sending the accent the state
+//! terminates on finds the Shift+Option cell instead, and the Mac gets
+//! Option+Shift. Those keys are sent as raw macOS keycodes while Alt is held
+//! (see [`raw_keycode`]), which uses no table at all. The Option column here
+//! is `None` for a dead key, and for any cell that holds no character.
 
 use winit::keyboard::KeyCode;
 
@@ -22,6 +27,7 @@ type Table = &'static [(KeyCode, Option<char>, Option<char>)];
 /// `com.apple.keylayout.ABC`, `...US` and `...Canadian` share these planes;
 /// the Canadian layout differs only in its base and shift planes.
 const NORTH_AMERICAN: Table = &[
+    // Dead: grave.
     (KeyCode::Backquote, None, Some('`')),
     (KeyCode::Digit1, Some('¡'), Some('⁄')),
     (KeyCode::Digit2, Some('™'), Some('€')),
@@ -96,11 +102,31 @@ pub fn is_supported(layout_id: &str) -> bool {
 
 /// The character `code` produces on the host when Option is held, and with
 /// Shift too when `shift` is set. `None` for a layout we do not bundle, a
-/// dead key, or any other key (arrows, Tab, …) that has no character there.
+/// dead key (which has no character in that plane), or any other key (arrows,
+/// Tab, …) that has no character there.
 pub fn option_char(layout_id: &str, code: KeyCode, shift: bool) -> Option<char> {
     let table = table(layout_id)?;
     let (_, option, shift_option) = table.iter().find(|(c, _, _)| *c == code)?;
     if shift { *shift_option } else { *option }
+}
+
+/// The macOS ANSI keycode (`kVK_ANSI_*`) for the keys whose Option cell holds
+/// a dead key in the bundled layouts; `None` for everything else.
+///
+/// A dead-key cell holds no character, so no keysym reaches it. While Alt is
+/// held these keys are sent as raw keycodes instead and the host posts them
+/// with the modifiers it tracks, which runs the Mac's own dead-key state
+/// machine. Keycodes are physical positions, so this works under any host
+/// layout, not just the bundled ones.
+pub fn raw_keycode(code: KeyCode) -> Option<u16> {
+    Some(match code {
+        KeyCode::Backquote => 0x32, // kVK_ANSI_Grave
+        KeyCode::KeyE => 0x0e,      // kVK_ANSI_E
+        KeyCode::KeyU => 0x20,      // kVK_ANSI_U
+        KeyCode::KeyI => 0x22,      // kVK_ANSI_I
+        KeyCode::KeyN => 0x2d,      // kVK_ANSI_N
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -127,6 +153,25 @@ mod tests {
     }
 
     #[test]
+    fn dead_keys_are_sent_as_raw_keycodes() {
+        for (code, vk) in [
+            (KeyCode::Backquote, 0x32),
+            (KeyCode::KeyE, 0x0e),
+            (KeyCode::KeyU, 0x20),
+            (KeyCode::KeyI, 0x22),
+            (KeyCode::KeyN, 0x2d),
+        ] {
+            assert_eq!(raw_keycode(code), Some(vk), "{code:?}");
+        }
+        // The accent a dead key terminates on is also the Shift+Option cell,
+        // so sending it would ask for Option+Shift; the keycode avoids that.
+        // Cells that hold a character keep the keysym path.
+        for code in [KeyCode::Digit1, KeyCode::KeyA, KeyCode::Space, KeyCode::Tab] {
+            assert_eq!(raw_keycode(code), None, "{code:?}");
+        }
+    }
+
+    #[test]
     fn alt_digit_becomes_the_option_plane_keysym() {
         let key = |c: char| Key::Character(c.to_string().into());
         let one = option_char(ABC_ID, KeyCode::Digit1, false).expect("in the table");
@@ -138,6 +183,17 @@ mod tests {
             super::super::keymap::keysym(PhysicalKey::Code(KeyCode::Digit1), &key(slash), false),
             Some(0x0100_2044)
         );
+        // ´ is Latin-1; ˆ and ˜ use the Unicode keysym range.
+        for (code, accent, ks) in [
+            (KeyCode::KeyE, '´', 0x00b4),
+            (KeyCode::KeyU, '¨', 0x00a8),
+            (KeyCode::KeyI, 'ˆ', 0x0100_02c6),
+            (KeyCode::KeyN, '˜', 0x0100_02dc),
+        ] {
+            let c = option_char(ABC_ID, code, true).expect("in the shift plane");
+            assert_eq!(c, accent);
+            assert_eq!(super::super::keymap::keysym(PhysicalKey::Code(code), &key(c), false), Some(ks));
+        }
         // Ctrl+Shift+T keeps its shift level.
         assert_eq!(
             super::super::keymap::keysym(PhysicalKey::Code(KeyCode::KeyT), &key('T'), false),

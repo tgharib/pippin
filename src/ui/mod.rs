@@ -101,14 +101,22 @@ struct App {
     /// The host's keyboard layout, e.g. `com.apple.keylayout.ABC`; picks the
     /// Option-plane characters Alt sends.
     keyboard_source: Option<String>,
-    /// Keysym sent for each held physical key, so releases match presses
+    /// What was sent for each held physical key, so releases match presses
     /// even if modifiers changed in between.
-    pressed: HashMap<KeyCode, u32>,
+    pressed: HashMap<KeyCode, Held>,
     cursors: HashMap<u32, CustomCursor>,
     remote_cursor: Option<CursorShape>,
     local_cursor: bool,
     status: String,
     ui_due: Option<Instant>,
+}
+
+/// The form a key was sent in, so its release uses the same one.
+#[derive(Clone, Copy, PartialEq)]
+enum Held {
+    Keysym(u32),
+    /// A raw macOS keycode, for keys no keysym can reach (dead keys).
+    Keycode(u16),
 }
 
 impl App {
@@ -233,51 +241,67 @@ impl App {
         let PhysicalKey::Code(code) = ev.physical_key else { return };
         let down = ev.state == ElementState::Pressed;
         if !down {
-            if let Some(ks) = self.pressed.remove(&code) {
-                s.key(false, ks);
+            if let Some(held) = self.pressed.remove(&code) {
+                Self::send_key(s, false, held);
             }
             return;
         }
         let m = self.modifiers;
-        let shortcut = m.control_key() || m.alt_key() || m.super_key();
-        let logical = if shortcut {
-            keymap::shortcut_key(ev.key_without_modifiers(), &ev.logical_key)
-        } else {
-            ev.logical_key.clone()
-        };
         // The host types a keysym in the plane of *its* layout that holds it,
         // so Alt only reaches the Mac as Option by sending the Option-plane
-        // character. Keys with no character there (Tab, arrows, dead keys on
-        // an unbundled layout) keep the base key.
-        let option_char = self
-            .keyboard_source
-            .as_deref()
-            .filter(|_| m.alt_key())
-            .and_then(|layout| option_keys::option_char(layout, code, m.shift_key()));
-        tracing::debug!(
-            "{code:?} with Alt: {}",
-            if option_char.is_some() { "the host layout's Option plane" } else { "the base key" }
-        );
-        let logical = match option_char {
-            Some(c) => Key::Character(c.to_string().into()),
-            None => logical,
+        // character. A dead-key cell holds no character, so those keys go as
+        // raw macOS keycodes instead: the host posts the key with the
+        // modifiers it tracks and the Mac's own layout arms the dead key.
+        let held = if m.alt_key() && let Some(vk) = option_keys::raw_keycode(code) {
+            tracing::debug!("{code:?} with Alt: raw keycode 0x{vk:02x}");
+            Held::Keycode(vk)
+        } else {
+            let shortcut = m.control_key() || m.alt_key() || m.super_key();
+            let logical = if shortcut {
+                keymap::shortcut_key(ev.key_without_modifiers(), &ev.logical_key)
+            } else {
+                ev.logical_key.clone()
+            };
+            // Keys with no character in the plane (Tab, arrows, an unbundled
+            // layout) keep the base key.
+            let option_char = self
+                .keyboard_source
+                .as_deref()
+                .filter(|_| m.alt_key())
+                .and_then(|layout| option_keys::option_char(layout, code, m.shift_key()));
+            tracing::debug!(
+                "{code:?} with Alt: {}",
+                if option_char.is_some() { "the host layout's Option character" } else { "the base key" }
+            );
+            let logical = match option_char {
+                Some(c) => Key::Character(c.to_string().into()),
+                None => logical,
+            };
+            let Some(ks) = keymap::keysym(ev.physical_key, &logical, self.opts.swap_ctrl_cmd) else {
+                return;
+            };
+            Held::Keysym(ks)
         };
-        let Some(ks) = keymap::keysym(ev.physical_key, &logical, self.opts.swap_ctrl_cmd) else {
-            return;
-        };
-        if let Some(prev) = self.pressed.insert(code, ks)
-            && prev != ks {
-                s.key(false, prev);
+        if let Some(prev) = self.pressed.insert(code, held)
+            && prev != held {
+                Self::send_key(s, false, prev);
             }
-        s.key(true, ks);
+        Self::send_key(s, true, held);
+    }
+
+    fn send_key(s: &Session, down: bool, held: Held) {
+        match held {
+            Held::Keysym(ks) => s.key(down, ks),
+            Held::Keycode(vk) => s.raw_key(down, vk),
+        }
     }
 
     /// Releases everything we hold on the host, e.g. when focus is lost
     /// mid-shortcut and the release would never arrive.
     fn release_all(&mut self) {
         if let Some(s) = &self.session {
-            for (_, ks) in self.pressed.drain() {
-                s.key(false, ks);
+            for (_, held) in self.pressed.drain() {
+                Self::send_key(s, false, held);
             }
         }
         if self.buttons != 0 {

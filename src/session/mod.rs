@@ -344,6 +344,15 @@ impl Session {
         }
     }
 
+    /// A raw macOS key event for a `kVK_*` keycode. The host posts the key
+    /// with the modifiers it is tracking, so the Mac's own layout produces
+    /// the character (this is how Option reaches a dead-key cell).
+    pub fn raw_key(&self, down: bool, keycode: u16) {
+        if let Some(c) = self.control() {
+            c.send(&messages::encrypted_key_event(&c.record_key, down, keycode));
+        }
+    }
+
     /// Pointer position in canvas pixels plus the RFB button mask.
     pub fn pointer(&self, buttons: u8, x: u16, y: u16) {
         if let Some(c) = self.control() {

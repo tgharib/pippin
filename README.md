@@ -112,7 +112,7 @@ When prompted interactively, `pippin` offers to save your password to the deskto
 
 Printable keys are sent as the character your local layout produces, so a non-US local layout types what you see. On the Mac, `Super` is `⌘` and `Alt` is `⌥`; `--swap-ctrl-cmd` maps `Ctrl` to `⌘` instead.
 
-macOS applies `⌥` only to the characters its own layout has for it, so `Alt` sends the key's character in the Option plane of the Mac's layout: `Alt+1` types `¡` and `Alt+Shift+1` types `⁄` on a U.S. layout. `pippin` learns that layout when the session starts (the learned identifier is logged) and supports the `U.S.`, `ABC` and `Canadian` layouts; any other layout sends the plain key, and so do Option cells that hold a dead key. Keys with no Option character, such as Tab and the arrows, are sent with `⌥` held as before.
+macOS applies `⌥` only to the characters its own layout has for it, so `Alt` sends the key's character in the Option plane of the Mac's layout: `Alt+1` types `¡` and `Alt+Shift+1` types `⁄` on a U.S. layout. `pippin` learns that layout when the session starts (the learned identifier is logged) and supports the `U.S.`, `ABC` and `Canadian` layouts; any other layout sends the plain key. An Option cell that holds a dead key has no character to send, so `Alt+E`, `Alt+U`, `Alt+I`, `Alt+N` and `Alt+\`` send the physical key as a raw macOS keycode while `⌥` is held and let the Mac's own layout arm its dead key (`Alt+E` then `E` types `é` on a U.S. layout). Those five work under any layout the Mac runs, bundled or not. Keys with no Option character, such as Tab and the arrows, are sent with `⌥` held as before.
 
 ## Session Toolbar
 

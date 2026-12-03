@@ -176,6 +176,23 @@ pub fn encrypted_pointer_event(record_key: &[u8; 16], buttons: u8, x: u16, y: u1
     m
 }
 
+/// msg 0x10 HandleEncryptedEventMessage carrying a raw macOS key event, the
+/// form Apple's client uses for keys its keysym handler cannot express. The
+/// second byte is 0x03, the event's flags; the block is AES-128-ECB under the
+/// record-layer key. The host posts `keycode` (a `kVK_*` value) with the
+/// modifiers it is tracking, so the Mac's own layout handles the key.
+pub fn encrypted_key_event(record_key: &[u8; 16], down: bool, keycode: u16) -> Vec<u8> {
+    let mut block = [0u8; 16];
+    block[0] = 0xff;
+    block[1] = down as u8;
+    block[12..14].copy_from_slice(&0x003du16.to_be_bytes()); // keyboard type
+    block[14..16].copy_from_slice(&keycode.to_be_bytes());
+    ecb_block(record_key, &mut block);
+    let mut m = vec![0x10, 0x03];
+    m.extend_from_slice(&block);
+    m
+}
+
 /// One rect from a FramebufferUpdate on the control channel.
 #[derive(Debug)]
 pub enum Rect<'a> {
@@ -358,6 +375,17 @@ mod tests {
         let r = DisplayRequest::for_pixels(2560, 1440, 2.0);
         assert_eq!((r.width, r.height), (1280, 720));
         assert_eq!(r.backing(), (2560, 1440));
+    }
+
+    #[test]
+    fn encrypted_key_event_matches_apple_shape() {
+        // AES-128-ECB of the same block the pointer path uses: 0xff sentinel,
+        // down flag, zeroed timing bytes, keyboard type 0x3d, then the keycode.
+        let k: [u8; 16] = std::array::from_fn(|i| 100 + i as u8);
+        let hex = |m: &[u8]| m.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        // kVK_ANSI_E is 0x0e; "down" is 1, "up" is 0.
+        assert_eq!(hex(&encrypted_key_event(&k, true, 0x0e)), "10037f79ec0a25f2968b6f9457f7d10ba81a");
+        assert_eq!(hex(&encrypted_key_event(&k, false, 0x0e)), "10034a1d7c307325ff75ba14cffa10357dfb");
     }
 
     #[test]
